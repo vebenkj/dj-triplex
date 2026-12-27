@@ -158,6 +158,15 @@ details summary{cursor:pointer;color:var(--gold);font-weight:600}
     <label for="cid">Spotify Client ID</label>
     <input id="cid" value="43791d06e25e45a889936c92ecde0a72" placeholder="fra developer.spotify.com">
     <div class="row"><button id="login">Logg inn på Spotify</button><button id="devBtn">Finn enheter</button></div>
+    <p id="spStatus" role="status" style="margin:8px 0;font-size:14px"></p>
+    <div class="row" id="openSpRow" style="display:none"><button id="openSp">Åpne Spotify-appen</button></div>
+    <div id="authBox" style="display:none;border:1px solid var(--gold);border-radius:10px;padding:12px;margin:8px 0">
+      <b>Logg inn i nettleseren</b>
+      <p style="margin:6px 0;font-size:14px">1. Trykk «Åpne i Chrome» og logg inn på Spotify der.<br>2. Når det står «Ferdig», går du tilbake hit. Appen logger inn av seg selv.</p>
+      <div class="row"><button class="go" id="authOpen">Åpne i Chrome</button><button id="authCopy">Kopier lenke</button></div>
+      <label for="authCode">Skjer det ingenting? Lim inn koden fra nettleseren:</label>
+      <div class="row"><input id="authCode" autocomplete="off"><button id="authUse" style="flex:0 0 auto">Bruk kode</button></div>
+    </div>
     <label for="dev">Spill på enhet</label>
     <select id="dev"><option value="">(trykk «Finn enheter»)</option></select>
     <label for="voice">Stemme</label>
@@ -329,16 +338,67 @@ document.querySelectorAll('#mode button').forEach(b => b.onclick = () => { setMo
 setMode(mode);
 
 // ---------- Spotify auth (PKCE) ----------
+const spStatus = (t, warn) => { $('spStatus').textContent = t; $('spStatus').style.color = warn ? 'var(--gold)' : 'var(--dim)'; };
+const AUTH_RE = /^app-[a-z0-9]{40}$/;
+let authUrl = '', authTimer = null, authBusy = false;
 async function login() {
   const cid = $('cid').value.trim();
-  if (!cid) return log('⚠ Fyll inn Spotify Client ID først');
+  if (!cid) { spStatus('Fyll inn Spotify Client ID først.', true); return log('⚠ Fyll inn Spotify Client ID først'); }
   LS.set('cid', cid);
   const verifier = rand(64); LS.set('verifier', verifier);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
-    client_id: cid, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
-    code_challenge_method: 'S256', code_challenge: challenge
-  });
+  const q = { client_id: cid, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES, code_challenge_method: 'S256', code_challenge: challenge };
+  // I appen logger man inn i telefonens nettleser. Engangskoden kommer tilbake via en tilfeldig ntfy-kanal,
+  // og er ubrukelig uten verifier, som aldri forlater appen (PKCE).
+  if (NATIVE) q.state = 'app-' + rand(40);
+  const url = 'https://accounts.spotify.com/authorize?' + new URLSearchParams(q);
+  if (!NATIVE) { location.href = url; return; }
+  LS.set('auth', { t: q.state, at: Date.now(), url });
+  waitForCode();
+}
+function endAuth() { clearInterval(authTimer); authTimer = null; LS.set('auth', null); $('authBox').style.display = 'none'; $('authCode').value = ''; }
+function waitForCode() {
+  const a = LS.get('auth', null);
+  if (!a || !AUTH_RE.test(a.t) || Date.now() - a.at > 10 * 60000) { endAuth(); return; }
+  authUrl = a.url; $('setup').open = true; $('authBox').style.display = ''; spStatus('Venter på innlogging i nettleseren …');
+  clearInterval(authTimer); authTimer = setInterval(checkCode, 4000);
+}
+async function checkCode() {
+  const a = LS.get('auth', null);
+  if (!a || authBusy || document.visibilityState !== 'visible') return;
+  if (Date.now() - a.at > 10 * 60000) { endAuth(); spStatus('Innloggingen tok for lang tid. Trykk «Logg inn på Spotify» igjen.', true); return; }
+  try {
+    const r = await fetch('https://ntfy.sh/' + a.t + '/json?poll=1&since=all'); if (!r.ok) return;
+    const m = (await r.text()).split('\n').filter(Boolean).map(x => JSON.parse(x)).filter(x => x.event === 'message').pop();
+    if (m) await useCode(JSON.parse(m.message));
+  } catch (e) {}
+}
+async function useCode(d) {
+  if (authBusy) return; authBusy = true;
+  try {
+    if (d.error) throw new Error('Spotify avbrøt innloggingen (' + String(d.error).slice(0, 60) + ')');
+    await tokenRequest({ grant_type: 'authorization_code', code: String(d.code || ''), redirect_uri: REDIRECT, code_verifier: LS.get('verifier') });
+    endAuth(); log('✅ Logget inn på Spotify'); await spReady();
+  } catch (e) { endAuth(); log('⚠ ' + e.message); spStatus(e.message + '. Trykk «Logg inn på Spotify» og prøv igjen.', true); }
+  finally { authBusy = false; }
+}
+async function spReady() {
+  try { const me = await sp('GET', '/me'); log('Spotify-konto: ' + (me.display_name || me.id)); } catch (e) { log('⚠ ' + e.message); }
+  await findDevices();
+}
+// Kjøres i telefonens vanlige nettleser etter innloggingen: sender koden tilbake til appen.
+async function relayCode(q) {
+  const st = q.get('state'), code = q.get('code') || '', error = q.get('error') || '';
+  history.replaceState(null, '', REDIRECT);
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;inset:0;z-index:99;background:#120b0d;color:#f6ece6;padding:32px 20px;overflow:auto;font:18px/1.5 system-ui,sans-serif';
+  const h = document.createElement('h2'), p = document.createElement('p'); h.textContent = 'Sender innloggingen til appen …'; box.append(h, p); document.body.append(box);
+  let ok = false;
+  try { ok = (await fetch('https://ntfy.sh/' + st, { method: 'POST', body: JSON.stringify(error ? { error } : { code }) })).ok; } catch (e) {}
+  h.textContent = error ? 'Innloggingen ble avbrutt' : ok ? '✅ Ferdig' : 'Nesten ferdig';
+  p.textContent = ok ? 'Gå tilbake til DJ Triplex-appen.' : 'Fikk ikke sendt koden automatisk. Kopier den og lim den inn i DJ Triplex-appen.';
+  if (code && !ok) { const b = document.createElement('button'); b.className = 'go'; b.textContent = 'Kopier kode'; const c = document.createElement('p'); c.style.cssText = 'word-break:break-all;font-size:13px;user-select:all'; c.textContent = code;
+    b.onclick = () => navigator.clipboard.writeText(code).then(() => { b.textContent = 'Kopiert'; }).catch(() => {}); box.append(b, c); }
 }
 async function tokenRequest(params) {
   const r = await fetch('https://accounts.spotify.com/api/token', {
@@ -352,6 +412,7 @@ async function tokenRequest(params) {
 }
 async function handleCallback() {
   const q = new URLSearchParams(location.search);
+  if (!NATIVE && AUTH_RE.test(q.get('state') || '')) return relayCode(q);
   if (q.get('error')) { log('⚠ Spotify: ' + q.get('error')); history.replaceState(null, '', REDIRECT); return; }
   const code = q.get('code'); if (!code) return;
   history.replaceState(null, '', REDIRECT);
@@ -376,14 +437,25 @@ async function sp(method, path, body) {
 
 // ---------- devices ----------
 async function findDevices() {
+  $('openSpRow').style.display = 'none';
+  if (!LS.get('tok', null)) { spStatus('Ikke logget inn på Spotify. Trykk «Logg inn på Spotify» først.', true); log('⚠ Ikke logget inn på Spotify'); return; }
   try {
     const d = await sp('GET', '/me/player/devices');
     const sel = $('dev'); sel.innerHTML = '';
-    if (!d.devices.length) { sel.innerHTML = '<option value="">Ingen funnet: åpne Spotify-appen og spill noe kort</option>'; return; }
+    if (!d?.devices?.length) {
+      sel.innerHTML = '<option value="">Ingen funnet: åpne Spotify-appen og spill noe kort</option>';
+      if (isAndroid) $('openSpRow').style.display = '';
+      spStatus('Logget inn, men fant ingen enhet. Åpne Spotify-appen med samme konto, spill en låt i noen sekunder, og kom tilbake hit.', true); return;
+    }
     for (const x of d.devices) { const o = document.createElement('option'); o.value = x.id; o.textContent = `${x.name} (${x.type})`; if (x.is_active) o.selected = true; sel.appendChild(o); }
     if (isAndroid && !d.devices.some(x => x.is_active)) { const ph = d.devices.find(x => x.type === 'Smartphone'); if (ph) sel.value = ph.id; }
     log(`Fant ${d.devices.length} enhet(er)`);
-  } catch (e) { log('⚠ ' + e.message); }
+    spStatus('✅ Tilkoblet. Spiller på: ' + (sel.selectedOptions[0]?.textContent || 'velg enhet'));
+  } catch (e) {
+    log('⚠ ' + e.message);
+    spStatus(/ 403/.test(e.message) ? 'Spotify avviser kontoen. Bruk Premium-kontoen som eier utviklerappen, eller legg til denne kontoen under User Management på developer.spotify.com. (' + e.message + ')'
+      : / 401|innlogging feilet/.test(e.message) ? 'Innloggingen er utløpt. Trykk «Logg inn på Spotify» igjen.' : e.message, true);
+  }
 }
 
 // ---------- voice ----------
@@ -853,6 +925,12 @@ $('newRemote').onclick = () => { LS.set('ctl', 'djctl-' + rand(20)); drawRemoteQ
 
 // ---------- buttons ----------
 $('login').onclick = login;
+$('authOpen').onclick = () => { location.href = 'googlechrome://navigate?url=' + authUrl; };
+$('authCopy').onclick = async () => { try { await navigator.clipboard.writeText(authUrl); $('authCopy').textContent = 'Kopiert'; } catch (e) { $('authCode').value = authUrl; $('authCode').select(); spStatus('Merk og kopier lenken i feltet under, og åpne den i nettleseren.', true); } };
+$('authUse').onclick = () => { const c = $('authCode').value.trim(); if (c && !/^https?:/.test(c)) useCode({ code: c }); };
+let openedSp = false;
+$('openSp').onclick = () => { openedSp = true; location.href = 'spotify:collection'; };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') return; checkCode(); if (openedSp) { openedSp = false; setTimeout(findDevices, 1000); } });
 $('devBtn').onclick = findDevices;
 $('start').onclick = start;
 function renderPlan() {
@@ -1039,7 +1117,7 @@ $('bigBtn').onclick = () => { $('big').style.display = 'flex'; };
 $('big').onclick = () => { $('big').style.display = 'none'; };
 $('copyUrl').onclick = async () => { try { await navigator.clipboard.writeText(guestUrl()); log('Lenke kopiert: ' + guestUrl().split('#')[0]); } catch { log(guestUrl()); } };
 
-handleCallback().then(() => { if (LS.get('tok', null)) findDevices(); });
+handleCallback().then(() => { if (NATIVE && LS.get('auth', null)) waitForCode(); else if (LS.get('tok', null)) findDevices(); else spStatus('Ikke logget inn på Spotify.'); });
 $('ntfytok').addEventListener('change', () => { ntfyBlockedUntil = 0; ntfyWarned = false; drawQR(); drawRemoteQR(); log(ntfyTok() ? '🔑 ntfy-nøkkel satt. Skriv ut/vis QR-kodene på nytt.' : 'ntfy-nøkkel fjernet'); });
 { const tail = id => { const v = $(id).value.trim(); return v ? '…' + v.slice(-4) : 'mangler'; };
   log('🔑 Lagrede nøkler: Claude ' + tail('key') + ', ElevenLabs ' + tail('elkey') + ', ntfy ' + tail('ntfytok')); }
