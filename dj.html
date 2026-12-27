@@ -92,6 +92,8 @@ details summary{cursor:pointer;color:var(--gold);font-weight:600}
   <h1>🎄 DJ Triplex</h1>
   <span id="onair">OFF AIR</span>
   <span id="status" style="color:var(--dim)">Ikke startet</span>
+  <button id="spChip" style="min-height:36px;padding:6px 12px">⚪ Spotify: sjekker …</button>
+  <small id="ver" style="color:var(--dim)"></small>
   <span id="installRow" style="display:none"><button id="installBtn">📲 Installer som app</button></span>
 </header>
 
@@ -214,6 +216,7 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem('dj_' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('dj_' + k, JSON.stringify(v)); } catch {} }
 };
+const VERSION = "27.12-2"; // øk ved hver endring, så åpne apper oppdaterer seg
 const REDIRECT = location.origin + location.pathname;
 const isAndroid = /Android/i.test(navigator.userAgent);
 // I DJ Triplex-appen finnes window.AndroidDJ: stemmen spilles av Android, som demper Spotify automatisk.
@@ -338,7 +341,9 @@ document.querySelectorAll('#mode button').forEach(b => b.onclick = () => { setMo
 setMode(mode);
 
 // ---------- Spotify auth (PKCE) ----------
-const spStatus = (t, warn) => { $('spStatus').textContent = t; $('spStatus').style.color = warn ? 'var(--gold)' : 'var(--dim)'; };
+const spStatus = (t, warn) => { $('spStatus').textContent = t; $('spStatus').style.color = warn ? 'var(--gold)' : 'var(--dim)';
+  const ok = t.startsWith("✅"), wait = t.startsWith("Venter");
+  $("spChip").textContent = ok ? "🟢 Spotify: " + ($("dev").selectedOptions[0]?.textContent || "tilkoblet") : wait ? "🟡 Spotify: venter på innlogging" : LS.get("tok", null) ? "🟡 Spotify: innlogget, ikke klar" : "🔴 Spotify: ikke innlogget"; };
 const AUTH_RE = /^app-[a-z0-9]{40}$/;
 let authUrl = '', authTimer = null, authBusy = false;
 async function login() {
@@ -925,6 +930,17 @@ $('newRemote').onclick = () => { LS.set('ctl', 'djctl-' + rand(20)); drawRemoteQ
 
 // ---------- buttons ----------
 $('login').onclick = login;
+$("spChip").onclick = () => { $("setup").open = true; $("login").scrollIntoView({ block: "center" }); if (LS.get("tok", null) && !LS.get("auth", null)) findDevices(); };
+// Appen blir liggende i minnet: hent ny versjon når den åpnes igjen, men aldri midt i en fest eller en innlogging.
+$("ver").textContent = "v" + VERSION;
+async function checkUpdate() {
+  if (document.visibilityState !== "visible" || running || requests.length || LS.get("auth", null)) return;
+  try {
+    const m = (await (await fetch(REDIRECT, { cache: "no-store" })).text()).match(/const VERSION = "([^"]+)"/);
+    if (m && m[1] !== VERSION && !running && !requests.length && !LS.get("auth", null)) location.reload();
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", checkUpdate);
 $('authOpen').onclick = () => { location.href = 'googlechrome://navigate?url=' + authUrl; };
 $('authCopy').onclick = async () => { try { await navigator.clipboard.writeText(authUrl); $('authCopy').textContent = 'Kopiert'; } catch (e) { $('authCode').value = authUrl; $('authCode').select(); spStatus('Merk og kopier lenken i feltet under, og åpne den i nettleseren.', true); } };
 $('authUse').onclick = () => { const c = $('authCode').value.trim(); if (c && !/^https?:/.test(c)) useCode({ code: c }); };
