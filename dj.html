@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#120b0d">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>DJ Triplex</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
@@ -67,6 +72,19 @@ summary.h2::before{content:'▸ '}details[open]>summary.h2::before{content:'▾ 
 #bigqr{background:#fff;padding:20px;border-radius:20px}
 #bignow{color:#ffd9d9;font-size:clamp(18px,2.5vw,30px);text-align:center}
 details summary{cursor:pointer;color:var(--gold);font-weight:600}
+#installRow button{background:var(--gold);color:#000;border-color:var(--gold)}
+@media (max-width:600px){
+  header{padding:10px 12px;gap:10px}
+  header h1{font-size:19px}
+  .grid{padding:10px;gap:10px}
+  .p{padding:12px;border-radius:12px}
+  .now{font-size:20px}
+  input,select,textarea{font-size:16px}
+  button{min-height:48px}
+  #plan{max-height:60vh;font-size:15px}
+  #crate{min-height:300px;font-size:14px}
+  #log{height:160px}
+}
 </style>
 </head>
 <body>
@@ -74,6 +92,7 @@ details summary{cursor:pointer;color:var(--gold);font-weight:600}
   <h1>🎄 DJ Triplex</h1>
   <span id="onair">OFF AIR</span>
   <span id="status" style="color:var(--dim)">Ikke startet</span>
+  <span id="installRow" style="display:none"><button id="installBtn">📲 Installer som app</button></span>
 </header>
 
 <div class="grid">
@@ -155,6 +174,8 @@ details summary{cursor:pointer;color:var(--gold);font-weight:600}
     <select id="every"><option value="1">Før hver låt</option><option value="2" selected>Hver 2. låt</option><option value="3">Hver 3. låt</option><option value="5">Hver 5. låt</option><option value="999">Kun ved ønsker</option></select>
     <label for="duck">Musikkvolum mens DJ-en snakker (%)</label>
     <input id="duck" type="number" min="5" max="100" value="30">
+    <label for="talkMode">Når DJ-en snakker</label>
+    <select id="talkMode"><option value="duck">Demp musikken (PC og Android-appen)</option><option value="pause">Pause musikken, snakk, spill videre (anbefalt på Android)</option></select>
     <details style="margin-top:12px"><summary>Mer</summary>
       <label for="djname">DJ-navn</label><input id="djname" value="DJ Triplex">
       <label for="event">Om festen (brukes i replikkene)</label><input id="event" value="julebordet til MacGregor (tidligere Triplex) på Molde Fjordhotell, med buffet av varm julemat">
@@ -185,6 +206,20 @@ const LS = {
   set(k, v) { try { localStorage.setItem('dj_' + k, JSON.stringify(v)); } catch {} }
 };
 const REDIRECT = location.origin + location.pathname;
+const isAndroid = /Android/i.test(navigator.userAgent);
+// I DJ Triplex-appen finnes window.AndroidDJ: stemmen spilles av Android, som demper Spotify automatisk.
+const NATIVE = (window.AndroidDJ && typeof window.AndroidDJ.isApp === 'function') ? window.AndroidDJ : null;
+const nativeWait = {};
+window.__djNativeDone = id => { const f = nativeWait[id]; if (f) { delete nativeWait[id]; f(); } };
+function nativeCall(fn, maxMs = 60000) {
+  return new Promise(res => {
+    const id = 'n' + Date.now() + Math.random().toString(36).slice(2, 8);
+    nativeWait[id] = res;
+    try { fn(id); } catch (e) { delete nativeWait[id]; res(); return; }
+    setTimeout(() => { if (nativeWait[id]) { delete nativeWait[id]; res(); } }, maxMs);
+  });
+}
+const blobToB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
 const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing';
 
 const DEFAULT_CRATE = `rolig | Bing Crosby - White Christmas
@@ -270,8 +305,9 @@ const clock = () => new Date().toLocaleTimeString('no-NO', { hour: '2-digit', mi
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 
 // ---------- persisted settings ----------
-const fields = ['cid', 'key', 'ntfytok', 'elkey', 'elmodel', 'model', 'lang', 'djname', 'event', 'about', 'black', 'duck', 'every', 'crate'];
+const fields = ['cid', 'key', 'ntfytok', 'elkey', 'elmodel', 'model', 'lang', 'djname', 'event', 'about', 'black', 'duck', 'talkMode', 'every', 'crate'];
 { const sh = LS.get('shuffle', null); if (sh !== null) $('shuffle').checked = sh; $('shuffle').addEventListener('change', () => LS.set('shuffle', $('shuffle').checked)); }
+if (LS.get('talkMode', null) === null && isAndroid && !NATIVE) $('talkMode').value = 'pause';
 LS.set('topic', LS.get('topic', null) || 'julebord-' + rand(12));
 // Nøkler kan også gis i adressen: dj.html#key=…&elkey=…&ntfytok=…&elvoice=… (lagres lokalt, fjernes så fra adresselinja)
 { const h = new URLSearchParams(location.hash.slice(1)); let got = false;
@@ -345,6 +381,7 @@ async function findDevices() {
     const sel = $('dev'); sel.innerHTML = '';
     if (!d.devices.length) { sel.innerHTML = '<option value="">Ingen funnet: åpne Spotify-appen og spill noe kort</option>'; return; }
     for (const x of d.devices) { const o = document.createElement('option'); o.value = x.id; o.textContent = `${x.name} (${x.type})`; if (x.is_active) o.selected = true; sel.appendChild(o); }
+    if (isAndroid && !d.devices.some(x => x.is_active)) { const ph = d.devices.find(x => x.type === 'Smartphone'); if (ph) sel.value = ph.id; }
     log(`Fant ${d.devices.length} enhet(er)`);
   } catch (e) { log('⚠ ' + e.message); }
 }
@@ -363,6 +400,27 @@ speechSynthesis.onvoiceschanged = loadVoices; loadVoices();
 $('voice').addEventListener('change', () => LS.set('voice', $('voice').value));
 // ---------- ElevenLabs ----------
 const elAudio = new Audio();
+// Android: spill stemmen via Web Audio, så Chrome ikke tar lydfokus fra Spotify
+let actx = null, elGain = null;
+function audioCtx() {
+  if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null; actx = new AC(); elGain = actx.createGain(); elGain.connect(actx.destination); }
+  return actx;
+}
+async function playWA(blob) {
+  const ctx = audioCtx(); if (ctx.state !== 'running') await ctx.resume().catch(() => {});
+  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+  elGain.gain.value = voiceGain();
+  await new Promise(res => { const src = ctx.createBufferSource(); src.buffer = buf; src.connect(elGain); src.onended = res; src.start(); });
+}
+let wl = null;
+async function wake() {
+  try { if ('wakeLock' in navigator && !wl) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); log('🔆 Skjermen holdes våken'); } } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (!running) return;
+  if (document.visibilityState === 'visible') wake();
+  else if (isAndroid && !NATIVE) log('⚠ DJ Triplex var i bakgrunnen. Hold appen åpen på skjermen, ellers kan DJ-en stoppe.');
+});
 const stripTags = t => t.replace(/\[[^\]]{1,30}\]\s*/g, '').trim();
 const useEL = () => $('elkey').value.trim() && $('elvoice').value;
 async function loadElVoices(quiet) {
@@ -392,7 +450,10 @@ async function sayEL(text) {
         voice_settings: v3 ? { stability: 0.0, similarity_boost: 0.8 } : { stability: 0.3, similarity_boost: 0.8, style: 0.6, use_speaker_boost: true } })
     });
     if (!r.ok) { let m = r.status; try { const j = await r.json(); m = j.detail?.message || j.detail?.status || JSON.stringify(j.detail) || m; } catch {} throw new Error(m); }
-    const url = URL.createObjectURL(await r.blob());
+    const blob = await r.blob();
+    if (NATIVE) { const b64 = await blobToB64(blob); await nativeCall(id => NATIVE.playAudio(b64, voiceGain(), id)); return true; }
+    if (isAndroid && audioCtx()) { await playWA(blob); return true; }
+    const url = URL.createObjectURL(blob);
     await new Promise((res, rej) => { elAudio.src = url; elAudio.volume = voiceGain(); elAudio.onended = res; elAudio.onerror = () => rej(new Error('avspilling feilet')); elAudio.play().catch(rej); });
     URL.revokeObjectURL(url);
     return true;
@@ -405,6 +466,7 @@ async function say(text) {
   return sayBrowser(stripTags(text));
 }
 function sayBrowser(text) {
+  if (NATIVE) return nativeCall(id => NATIVE.speak(text, voiceGain(), id), 4000 + text.length * 150);
   return new Promise(res => {
     const u = new SpeechSynthesisUtterance(text);
     const v = speechSynthesis.getVoices().find(v => v.name === $('voice').value);
@@ -420,15 +482,29 @@ let lastSrc = '';
 async function onAir(text, src = 'din beskjed') {
   if (talking) return; talking = true; $('onair').className = 'live'; $('onair').textContent = 'ON AIR';
   const vol = lastVol;
+  const pauseMode = $('talkMode').value === 'pause';
+  let wasPlaying = !pauseMode && musicPlaying === true, fromStart = false;
   try {
     const voiceSrc = useEL() ? 'ElevenLabs' : 'nettleser';
     lastSrc = src + ' · ' + voiceSrc;
     log(`🎙 [${src} → ${voiceSrc}] ` + stripTags(text));
     $('src').textContent = 'Siste replikk: ' + lastSrc;
-    await setVol(vol * (+$('duck').value || 30) / 100);
+    if (pauseMode) {
+      try { const st = await sp('GET', '/me/player'); if (st?.is_playing) { wasPlaying = true; fromStart = st.progress_ms < 12000; await sp('PUT', '/me/player/pause'); } } catch (e) { log('⚠ pause: ' + e.message); }
+    } else if (!NATIVE) await setVol(vol * (+$('duck').value || 30) / 100);
     await new Promise(r => setTimeout(r, 400));
     await say(text);
-  } finally { await setVol(lastVol); talking = false; $('onair').className = ''; $('onair').textContent = 'OFF AIR'; }
+  } finally {
+    try {
+      if (pauseMode) {
+        if (wasPlaying) { if (fromStart) await sp('PUT', '/me/player/seek?position_ms=0').catch(() => {}); await sp('PUT', '/me/player/play'); }
+      } else {
+        if (!NATIVE) await setVol(lastVol);
+        if (isAndroid && wasPlaying) { const st = await sp('GET', '/me/player').catch(() => null); if (st && !st.is_playing) { await sp('PUT', '/me/player/play'); log('▶ Spotify pauset seg av stemmen, startet igjen'); } }
+      }
+    } catch (e) { log('⚠ ' + e.message); }
+    talking = false; $('onair').className = ''; $('onair').textContent = 'OFF AIR';
+  }
 }
 
 // ---------- DJ lines ----------
@@ -621,6 +697,8 @@ async function tick() {
 async function start() {
   speechSynthesis.speak(new SpeechSynthesisUtterance('')); // låser opp lyd i nettleseren
   elAudio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='; elAudio.play().catch(() => {});
+  if (isAndroid && !NATIVE) { const c = audioCtx(); if (c) c.resume().catch(() => {}); }
+  if (NATIVE) { try { NATIVE.session(true); } catch (e) {} } else wake();
   if (running) { paused = false; $('pauseDj').textContent = '⏸ Pause DJ'; return; }
   try {
     await token();
@@ -908,12 +986,16 @@ async function setNormalVol(v) {
 function setVoiceVol(v) {
   voiceVol = clampV(v); LS.set('voiceVol', voiceVol);
   if (!elAudio.paused) elAudio.volume = voiceGain();
+  if (elGain) elGain.gain.value = voiceGain();
+  if (NATIVE) try { NATIVE.setVoiceVolume(voiceGain()); } catch (e) {}
   showVol(); pushStatus(); log('🎙 DJ-stemme: ' + voiceVol + ' %');
 }
 async function setMaster(v) {
   if (musicVol == null) { musicVol = clampV(lastVol * 100 / (masterVol || 100)); LS.set('musicVol', musicVol); }
   masterVol = clampV(v); LS.set('masterVol', masterVol);
   if (!elAudio.paused) elAudio.volume = voiceGain();
+  if (elGain) elGain.gain.value = voiceGain();
+  if (NATIVE) try { NATIVE.setVoiceVolume(voiceGain()); } catch (e) {}
   await applyMusic(); log('🎚 Master: ' + masterVol + ' %');
 }
 $('volR').addEventListener('change', () => setNormalVol(+$('volR').value));
@@ -963,6 +1045,12 @@ $('ntfytok').addEventListener('change', () => { ntfyBlockedUntil = 0; ntfyWarned
   log('🔑 Lagrede nøkler: Claude ' + tail('key') + ', ElevenLabs ' + tail('elkey') + ', ntfy ' + tail('ntfytok')); }
 drawQR(); listen(); renderReqs(); drawRemoteQR(); listenCtl(); showVol(); renderPlan(); pushStatus(); pushGuestList(false);
 log('Klar. Gjesteside: ' + guestUrl().split('#')[0]);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('installRow').style.display = ''; });
+$('installBtn').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('installRow').style.display = 'none'; };
+if (NATIVE) log('📱 Appmodus: Android demper Spotify automatisk mens DJ-en snakker, og DJ-en holdes i gang selv om skjermen slukkes.');
+else if (isAndroid) log('📱 Android-modus: stemmen spilles uten å ta lydfokus fra Spotify, og skjermen holdes våken når kvelden starter.');
 }
 </script>
 </body>

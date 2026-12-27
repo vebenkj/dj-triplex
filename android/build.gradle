@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+
+android {
+    namespace 'no.vebenkj.djtriplex'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'no.vebenkj.djtriplex'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['java']
+            res.srcDirs = ['res']
+        }
+    }
+
+    // Nøkkelen lages av GitHub Actions under bygging og ligger aldri i repoet.
+    signingConfigs {
+        dj {
+            storeFile file(System.getenv('DJ_KEYSTORE') ?: 'dj.keystore')
+            storePassword System.getenv('DJ_KEYPASS')
+            keyAlias 'djtriplex'
+            keyPassword System.getenv('DJ_KEYPASS')
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.dj
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

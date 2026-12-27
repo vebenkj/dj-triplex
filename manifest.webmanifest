@@ -1,0 +1,17 @@
+{
+  "name": "DJ Triplex",
+  "short_name": "DJ Triplex",
+  "description": "AI-DJ for julebordet: styrer Spotify, tar imot ønsker og snakker mellom låtene.",
+  "lang": "no",
+  "start_url": "./dj.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#120b0d",
+  "theme_color": "#120b0d",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
